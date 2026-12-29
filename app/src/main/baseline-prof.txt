@@ -1,0 +1,2 @@
+HSPLcom/jerryblum/mail/**->**(**)**
+Lcom/jerryblum/mail/**;

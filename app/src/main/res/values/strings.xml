@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Mail</string>
+    <string name="reminders">Delivery reminders</string>
+</resources>
