@@ -20,6 +20,7 @@ import com.jerryblum.mail.ui.ComposeState
 import com.jerryblum.mail.ui.InboxState
 import com.jerryblum.mail.ui.SearchState
 import com.jerryblum.mail.ui.ThreadState
+import com.jerryblum.mail.ui.settled
 import com.jerryblum.mail.work.MailWork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -207,8 +208,8 @@ class MailModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-/** One letter being written. Saved to the phone as you type. */
-class DraftModel(app: Application, private var id: Long) : AndroidViewModel(app) {
+/** One letter being written. Saved to the phone as you type. [fresh] means a reply or forward just begun, not a draft kept earlier. */
+class DraftModel(app: Application, private var id: Long, private val fresh: Boolean = false) : AndroidViewModel(app) {
     private val graph = app.graph
     private val repo = graph.repo
     private var draft = DraftEntity(id = id)
@@ -224,9 +225,9 @@ class DraftModel(app: Application, private var id: Long) : AndroidViewModel(app)
             val d = repo.dao.draft(id)
             if (d != null && d.state != DraftState.SENDING) draft = d
             original = ComposeState(
-                Addresses.parse(draft.to), Addresses.parse(draft.cc), Addresses.parse(draft.bcc), draft.subject, draft.body, draft.quoteText,
-                repo.filesOf(draft), draft.threadId != null, false,
-                when (draft.state) {
+                Addresses.parse(draft.to), Addresses.parse(draft.cc), Addresses.parse(draft.bcc), subject = draft.subject, body = draft.body, quote = draft.quoteText,
+                files = repo.filesOf(draft), isReply = draft.threadId != null,
+                problem = when (draft.state) {
                     DraftState.UNSURE -> "The connection dropped while sending. Check your Sent mail before sending this again."
                     DraftState.FAILED -> "Gmail would not accept this. Check the addresses and attachments."
                     else -> null
@@ -262,15 +263,23 @@ class DraftModel(app: Application, private var id: Long) : AndroidViewModel(app)
         if (finished) return
         finished = true
         saving?.cancel()
-        val s = state.value ?: return
+        val s = state.value?.settled() ?: return
+        state.value = s
         val blank = s.subject.isBlank() && s.body.isBlank() && s.to.isEmpty() && s.cc.isEmpty() && s.bcc.isEmpty() && s.files.isEmpty()
         val untouched = s.body.isBlank() && s.copy(saved = false) == original.copy(saved = false)
-        graph.scope.launch { if (blank || untouched) { if (id != 0L) repo.discardDraft(id) } else save() }
+        graph.scope.launch {
+            when {
+                blank || (fresh && untouched) -> if (id != 0L) repo.discardDraft(id)
+                !untouched -> save()
+            }
+        }
     }
 
     fun send(done: (Long) -> Unit) {
-        val s = state.value ?: return
         if (finished) return
+        val s = state.value?.settled() ?: return
+        state.value = s
+        s.typing.firstOrNull { it.isNotBlank() }?.let { state.value = s.copy(problem = "“${it.trim()}” is not a complete address."); return }
         if (s.to.isEmpty() && s.cc.isEmpty() && s.bcc.isEmpty()) { state.value = s.copy(problem = "Add an address first."); return }
         if (s.files.sumOf { it.size } > MAX) { state.value = s.copy(problem = "Attachments are over Gmail’s 25 MB limit."); return }
         finished = true

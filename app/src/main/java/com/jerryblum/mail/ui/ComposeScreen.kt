@@ -61,6 +61,8 @@ data class ComposeState(
     val to: List<Address> = emptyList(),
     val cc: List<Address> = emptyList(),
     val bcc: List<Address> = emptyList(),
+    /** Addresses still being typed, for To, Cc and Bcc. */
+    val typing: List<String> = listOf("", "", ""),
     val subject: String = "",
     val body: String = "",
     val quote: String = "",
@@ -69,6 +71,15 @@ data class ComposeState(
     val saved: Boolean = false,
     val problem: String? = null,
 )
+
+/** Turns half-typed but complete addresses into real ones, so Send and Close never lose them. */
+fun ComposeState.settled(): ComposeState {
+    fun join(list: List<Address>, text: String) = (list + Addresses.split(text).first).distinctBy { it.email.lowercase() }
+    return copy(
+        to = join(to, typing[0]), cc = join(cc, typing[1]), bcc = join(bcc, typing[2]),
+        typing = typing.map { Addresses.split(it).second },
+    )
+}
 
 class ComposeActions(
     val change: (ComposeState) -> Unit = {},
@@ -98,12 +109,12 @@ fun ComposeScreen(state: ComposeState, actions: ComposeActions, modifier: Modifi
         if (state.problem != null) Words(state.problem, Type.bodyMedium, Modifier.padding(horizontal = Margin, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Margin, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                People("To", state.to, { actions.change(state.copy(to = it)) }, actions.contacts, Modifier.weight(1f), toFocus)
+                People("To", state.to, state.typing[0], { l, t -> actions.change(state.copy(to = l, typing = listOf(t, state.typing[1], state.typing[2]))) }, actions.contacts, Modifier.weight(1f), toFocus)
                 if (!copies && state.cc.isEmpty() && state.bcc.isEmpty()) Quiet("Cc, Bcc", { copies = true }, color = colors.muted, style = Type.body, pad = 0.dp)
             }
             if (copies || state.cc.isNotEmpty() || state.bcc.isNotEmpty()) {
-                People("Cc", state.cc, { actions.change(state.copy(cc = it)) }, actions.contacts)
-                People("Bcc", state.bcc, { actions.change(state.copy(bcc = it)) }, actions.contacts)
+                People("Cc", state.cc, state.typing[1], { l, t -> actions.change(state.copy(cc = l, typing = listOf(state.typing[0], t, state.typing[2]))) }, actions.contacts)
+                People("Bcc", state.bcc, state.typing[2], { l, t -> actions.change(state.copy(bcc = l, typing = listOf(state.typing[0], state.typing[1], t))) }, actions.contacts)
             }
             Spacer(Modifier.height(12.dp))
             Field(state.subject, { actions.change(state.copy(subject = it.replace("\n", " "))) }, "Subject", Type.subject, Modifier.heightIn(min = 48.dp), action = ImeAction.Next)
@@ -142,13 +153,12 @@ private fun Field(value: String, onChange: (String) -> Unit, hint: String, style
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun People(label: String, list: List<Address>, onChange: (List<Address>) -> Unit, contacts: suspend (String) -> List<Contact>, modifier: Modifier = Modifier, focus: FocusRequester? = null) {
-    var typed by rememberSaveable { mutableStateOf("") }
+private fun People(label: String, list: List<Address>, typed: String, onChange: (List<Address>, String) -> Unit, contacts: suspend (String) -> List<Contact>, modifier: Modifier = Modifier, focus: FocusRequester? = null) {
     var found by remember { mutableStateOf(emptyList<Contact>()) }
     LaunchedEffect(typed) { found = if (typed.trim().length < 2) emptyList() else contacts(typed.trim()) }
     fun commit(text: String) {
-        val a = Addresses.parse(text).filter { Addresses.isValid(it.email) }
-        if (a.isNotEmpty()) { onChange((list + a).distinctBy { it.email.lowercase() }); typed = "" }
+        val (a, rest) = Addresses.split(text)
+        if (a.isNotEmpty()) onChange((list + a).distinctBy { it.email.lowercase() }, rest) else if (text != typed) onChange(list, text)
     }
     Column(modifier) {
         Row(verticalAlignment = Alignment.Top) {
@@ -156,12 +166,12 @@ private fun People(label: String, list: List<Address>, onChange: (List<Address>)
             FlowRow(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
                 list.forEach { a ->
                     Row(
-                        Modifier.clickable(role = Role.Button, onClickLabel = "Remove") { onChange(list - a) }.heightIn(min = 48.dp).semantics(mergeDescendants = true) {},
+                        Modifier.clickable(role = Role.Button, onClickLabel = "Remove") { onChange(list - a, typed) }.heightIn(min = 48.dp).semantics(mergeDescendants = true) {},
                         Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
                     ) { Words(a.name.ifEmpty { a.email }, Type.bodyMedium, Modifier.weight(1f, false), maxLines = 1); Glyph(Icons.close, size = 14.dp, tint = colors.muted) }
                 }
                 BasicTextField(
-                    typed, { if (it.endsWith(",") || it.endsWith(";") || (it.endsWith(" ") && '@' in it)) { typed = it; commit(it) } else typed = it },
+                    typed, { if (it.endsWith(",") || it.endsWith(";") || (it.endsWith(" ") && '@' in it)) commit(it) else onChange(list, it) },
                     Modifier.widthIn(min = 96.dp).weight(1f).heightIn(min = 48.dp).then(focus?.let { Modifier.focusRequester(it) } ?: Modifier)
                         .onFocusChanged { if (!it.isFocused) commit(typed) }.semantics { contentDescription = label },
                     textStyle = Type.body.copy(color = colors.ink), cursorBrush = SolidColor(colors.ink), singleLine = true,
@@ -173,7 +183,7 @@ private fun People(label: String, list: List<Address>, onChange: (List<Address>)
         }
         found.filter { c -> list.none { it.email.equals(c.fromEmail, true) } }.forEach { c ->
             Column(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) { onChange(list + Address(c.fromName, c.fromEmail)); typed = "" }.padding(start = 48.dp, top = 6.dp, bottom = 6.dp),
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { onChange(list + Address(c.fromName, c.fromEmail), "") }.padding(start = 48.dp, top = 6.dp, bottom = 6.dp),
             ) { Words(c.fromName, Type.body, maxLines = 1); Words(c.fromEmail, Type.small, color = colors.muted, maxLines = 1) }
         }
     }

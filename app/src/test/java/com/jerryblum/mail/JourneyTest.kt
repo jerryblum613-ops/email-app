@@ -23,9 +23,9 @@ import java.util.Base64
 class JourneyTest {
     @get:Rule val rule = createEmptyComposeRule()
 
-    private fun message(id: String, from: String, subject: String, body: String) = RemoteThread(id, listOf(RemoteMessage(
+    private fun message(id: String, from: String, subject: String, body: String, type: String = "text/plain") = RemoteThread(id, listOf(RemoteMessage(
         "m$id", id, listOf("INBOX", "UNREAD", "IMPORTANT"), "", System.currentTimeMillis().toString(),
-        RemotePart(mimeType = "text/plain", headers = listOf(Header("From", "$from <x@a.example>"), Header("To", "me@x.example"), Header("Subject", subject)),
+        RemotePart(mimeType = type, headers = listOf(Header("From", "$from <x@a.example>"), Header("To", "me@x.example"), Header("Subject", subject)),
             body = RemoteBody(data = Base64.getUrlEncoder().encodeToString(body.toByteArray()))))))
 
     private fun await(text: String) = try {
@@ -42,6 +42,7 @@ class JourneyTest {
             graph.settings.account = "me@x.example"; graph.settings.lastSync = 1; graph.settings.historyId = "1"
             graph.repo.store(message("a", "Nora Feldman", "The kitchen drawings", "Here is the final set."))
             graph.repo.store(message("b", "Daniel Ortiz", "Dinner on Saturday?", "We found a table."))
+            graph.repo.store(message("n", "Kiln Street", "Winter reading", "<table width=600><tr><td>Ten books<img src='https://x.example/o.gif' width=1 height=1></td></tr></table>", "text/html"))
             graph.repo.store(message("c", "Acme", "Your verification code", "Your code is 482913"))
             graph.repo.store(message("d", "Harbour Books", "Your order has shipped", "Order #HB-20491. Arriving tomorrow. Tracking number: 1Z999AA10123456784"))
         }
@@ -58,6 +59,9 @@ class JourneyTest {
             // Archive from the message, then undo
             rule.onNodeWithContentDescription("Archive").performClick(); await("Archived"); gone("Nora Feldman")
             rule.onNodeWithText("Undo").performClick(); await("Nora Feldman")
+            // A designed newsletter opens in the web view
+            rule.onNodeWithText("Winter reading").performClick(); await("One tracking pixel blocked")
+            rule.onNodeWithContentDescription("Back").performClick(); await("Daniel Ortiz")
             // Orders
             rule.onNodeWithText("Orders & Deliveries").performClick(); await("Parcel from Harbour Books"); await("Track package")
             rule.onNodeWithContentDescription("Back to inbox").performClick(); await("Daniel Ortiz")
@@ -74,6 +78,22 @@ class JourneyTest {
             rule.onNodeWithText("Send").performClick(); await("Add an address first.")
             rule.onNodeWithContentDescription("Close and keep draft").performClick(); await("Daniel Ortiz")
             assertEquals(1, runBlocking { dao.drafts().first().size })
+            // A kept draft with no text survives being opened and closed again
+            rule.onNodeWithText("Compose").performClick(); await("Send")
+            rule.onNode(hasSetTextAction() and hasContentDescription("To")).performTextInput("ben@a.example")
+            rule.onNodeWithContentDescription("Close and keep draft").performClick(); await("Daniel Ortiz")
+            fun kept() = runBlocking { dao.drafts().first().any { it.to == "ben@a.example" } }
+            rule.waitUntil(8_000) { rule.waitForIdle(); kept() }
+            rule.onNode(hasText("ben@a.example", substring = true)).performClick(); await("Send")
+            rule.onNodeWithContentDescription("Close and keep draft").performClick(); await("Daniel Ortiz")
+            Thread.sleep(500); assertTrue(kept())
+            // A typed address counts without pressing Next, and a half-typed one is explained
+            rule.onNodeWithText("Compose").performClick(); await("Send")
+            rule.onNode(hasSetTextAction() and hasContentDescription("To")).performTextInput("nora")
+            rule.onNodeWithText("Send").performClick(); await("“nora” is not a complete address.")
+            rule.onNode(hasSetTextAction() and hasContentDescription("To")).performTextInput("@a.example")
+            rule.onNodeWithText("Send").performClick()
+            rule.waitUntil(8_000) { rule.waitForIdle(); runBlocking { dao.drafts().first().any { it.to == "nora@a.example" && it.state == DraftState.QUEUED } } }
         }
         val clip = ApplicationProvider.getApplicationContext<App>().getSystemService(android.content.ClipboardManager::class.java).primaryClip!!
         assertEquals("482913", clip.getItemAt(0).text); assertTrue(clip.description.extras.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE))

@@ -19,6 +19,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.jerryblum.mail.Graph
+import com.jerryblum.mail.R
 import com.jerryblum.mail.graph
 import com.jerryblum.mail.parse.Html
 import kotlinx.coroutines.runBlocking
@@ -57,7 +58,8 @@ fun LetterView(html: String, messageId: String, pictures: Boolean, onLink: (Stri
                     useWideViewPort = true
                     loadWithOverviewMode = true
                 }
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
+                // Some web views claim this and then refuse. A light page is better than no page.
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true) }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         link(request.url.toString())
@@ -70,8 +72,8 @@ fun LetterView(html: String, messageId: String, pictures: Boolean, onLink: (Stri
         },
         update = { view ->
             val key = page.hashCode() to pictures
-            if (view.getTag(android.R.id.content) != key) {
-                view.setTag(android.R.id.content, key)
+            if (view.getTag(R.id.shown_page) != key) {
+                view.setTag(R.id.shown_page, key)
                 view.tag = pictures
                 view.settings.textZoom = zoom
                 view.loadDataWithBaseURL("https://letter.mail.invalid/", page, "text/html", "utf-8", null)

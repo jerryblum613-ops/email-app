@@ -22,6 +22,13 @@ object Addresses {
         else Address(g[1].replace(Regex("""\\(.)"""), "$1").ifEmpty { g[2] }.trim(), g[3])
     }.toList()
 
+    /** Splits typed text into complete addresses and whatever is left over. */
+    fun split(text: String): Pair<List<Address>, String> {
+        val good = one.findAll(text).filter { m -> parse(m.value).all { isValid(it.email) } }.toList()
+        val rest = good.asReversed().fold(text) { t, m -> t.replaceRange(m.range, " , ") }
+        return good.flatMap { parse(it.value) } to rest.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+    }
+
     fun isValid(email: String) = Regex("""[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;".]{2,}""").matches(email)
 }
 

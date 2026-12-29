@@ -102,6 +102,9 @@ class ParseTest {
     @Test fun `addresses survive a round trip`() {
         val all = listOf(Address("Doe, Jane \"JJ\"", "jane@a.example"), Address("", "bob@b.example"), Address("Zoë", "zoe@c.example"))
         assertEquals(all, Addresses.parse(all.joinToString(", ")))
+        val (good, rest) = Addresses.split("a@x.example nora, \"Ortiz, D\" <d@x.example>; ben@")
+        assertEquals(listOf("a@x.example", "d@x.example"), good.map { it.email }); assertEquals("nora, ben@", rest)
+        assertEquals(emptyList<Address>() to "nora", Addresses.split("nora"))
         assertFalse(Addresses.isValid("nora@")); assertFalse(Addresses.isValid("a b@c.de")); assertTrue(Addresses.isValid("a+b@c.co"))
     }
 

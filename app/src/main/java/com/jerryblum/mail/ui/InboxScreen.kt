@@ -249,6 +249,6 @@ private fun DraftRow(d: DraftEntity, modifier: Modifier, onOpen: () -> Unit) = C
         else -> "Draft"
     }
     Words(label, Type.name, color = if (d.state == DraftState.FAILED || d.state == DraftState.UNSURE) colors.ink else colors.muted, maxLines = 1)
-    Words(d.subject.ifBlank { d.body.lineSequence().first().ifBlank { "No subject" } }, Type.row, maxLines = 1)
+    Words(d.subject.ifBlank { d.body.lineSequence().first().ifBlank { if (d.to.isBlank()) "No subject" else "To ${d.to}" } }, Type.row, maxLines = 1)
     if (d.state == DraftState.UNSURE) Words("The connection dropped while sending. Look in Sent first.", Type.row, color = colors.muted)
 }

@@ -99,7 +99,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Serializable object CodesPage
 @Serializable object SearchPage
 @Serializable object SettingsPage
-@Serializable data class WritePage(val draftId: Long = 0)
+@Serializable data class WritePage(val draftId: Long = 0, val fresh: Boolean = false)
 
 class MainActivity : ComponentActivity() {
     private val model: MailModel by viewModels()
@@ -232,7 +232,7 @@ private fun Mail(model: MailModel, ordersAsked: MutableStateFlow<Boolean>) {
                         ThreadActions(
                             back = { nav.back() },
                             act = { model.act(id, it); nav.back() },
-                            reply = { m, kind -> scope.launch { nav.open(WritePage(model.reply(m, kind))) } },
+                            reply = { m, kind -> scope.launch { nav.open(WritePage(model.reply(m, kind), fresh = true)) } },
                             file = { a -> model.open(a) { context.show(it, a.mime, model) } },
                             link = { context.browse(it) },
                         ),
@@ -276,8 +276,8 @@ private fun Mail(model: MailModel, ordersAsked: MutableStateFlow<Boolean>) {
                 composable<WritePage>(
                     enterTransition = { still(reduced) }, popExitTransition = { stillOut(reduced) },
                 ) { entry ->
-                    val id = entry.toRoute<WritePage>().draftId
-                    val draft: DraftModel = viewModel(factory = remember(id) { viewModelFactory { initializer { DraftModel(context.applicationContext as Application, id) } } })
+                    val (id, fresh) = entry.toRoute<WritePage>()
+                    val draft: DraftModel = viewModel(factory = remember(id) { viewModelFactory { initializer { DraftModel(context.applicationContext as Application, id, fresh) } } })
                     val state by draft.state.collectAsStateWithLifecycle()
                     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) draft.attach(it) }
                     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { if (it.isNotEmpty()) draft.attach(it) }
