@@ -73,6 +73,9 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -85,6 +88,8 @@ import com.google.android.gms.common.api.ApiException
 import com.jerryblum.mail.data.OpType
 import com.jerryblum.mail.data.SignInNeeded
 import com.jerryblum.mail.ui.*
+import com.jerryblum.mail.work.Alerts
+import com.jerryblum.mail.work.Live
 import com.jerryblum.mail.work.ReminderWork
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,7 +108,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     private val model: MailModel by viewModels()
-    private val ordersAsked = MutableStateFlow(false)
+    private val asked = MutableStateFlow<Any?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -114,16 +119,31 @@ class MainActivity : ComponentActivity() {
         val since = SystemClock.uptimeMillis()
         splash.setKeepOnScreenCondition { model.signedIn.value && model.inbox.value.rows == null && SystemClock.uptimeMillis() - since < 600 }
         if (savedInstanceState == null) take(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                graph.visible = true
+                try {
+                    // After the inbox is up, so opening stays fast.
+                    delay(1_500); Live.start(this@MainActivity)
+                    while (true) { delay(15_000); graph.scope.launch { graph.check() } }
+                } finally { graph.visible = false }
+            }
+        }
         setContent {
             MailTheme {
                 val signedIn by model.signedIn.collectAsStateWithLifecycle()
-                if (signedIn) Mail(model, ordersAsked) else SignIn(model)
+                if (signedIn) Mail(model, asked) else SignIn(model)
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); take(intent) }
-    private fun take(intent: Intent?) { if (intent?.action == ReminderWork.ACTION_ORDERS) ordersAsked.value = true }
+    private fun take(intent: Intent?) {
+        when (intent?.action) {
+            ReminderWork.ACTION_ORDERS -> asked.value = OrdersPage
+            Alerts.ACTION_THREAD -> intent.data?.schemeSpecificPart?.let { asked.value = ThreadPage(it) }
+        }
+    }
 
     /** Icon tap to inbox on screen, measured on every cold start and kept on the phone. */
     fun inboxDrawn() {
@@ -181,12 +201,25 @@ private fun SignIn(model: MailModel) {
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun Mail(model: MailModel, ordersAsked: MutableStateFlow<Boolean>) {
+private fun Mail(model: MailModel, askedFor: MutableStateFlow<Any?>) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val reduced = LocalReducedMotion.current
-    val asked by ordersAsked.collectAsStateWithLifecycle()
-    LaunchedEffect(asked) { if (asked) { ordersAsked.value = false; nav.navigate(OrdersPage) { launchSingleTop = true } } }
+    val asked by askedFor.collectAsStateWithLifecycle()
+    LaunchedEffect(asked) {
+        val page = asked ?: return@LaunchedEffect
+        askedFor.value = null
+        // Opens on top, so a letter being written is still there on the way back.
+        nav.navigate(page)
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) context.unrestrict() }
+    LaunchedEffect(Unit) {
+        val settings = context.graph.settings
+        if (settings.alertsAsked) return@LaunchedEffect
+        delay(1_200)
+        settings.alertsAsked = true
+        if (ReminderWork.allowed(context)) context.unrestrict() else ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
     LifecycleStartEffect(Unit) { model.refresh(); onStopOrDispose { } }
 
     Box(Modifier.fillMaxSize().background(colors.paper).semantics { testTagsAsResourceId = true }) {
@@ -271,7 +304,20 @@ private fun Mail(model: MailModel, ordersAsked: MutableStateFlow<Boolean>) {
                 }
                 composable<SettingsPage> {
                     var pictures by remember { mutableStateOf(model.pictures) }
-                    SettingsScreen(model.account, pictures, model.openings, { pictures = it; model.pictures(it) }, { nav.back() }, { model.signOut() })
+                    val s = model.settings
+                    fun read() = AlertsState(s.live, s.alertImportant, s.alertCodes, s.alertOrders, s.alertOther, context.canNotify(), context.unrestricted())
+                    var alerts by remember { mutableStateOf(read()) }
+                    LifecycleResumeEffect(Unit) { alerts = read(); onPauseOrDispose { } }
+                    SettingsScreen(
+                        model.account, pictures, model.openings, { pictures = it; model.pictures(it) }, { nav.back() }, { model.signOut() }, alerts,
+                        onAlerts = {
+                            if (it.live != s.live) model.live(it.live)
+                            s.alertImportant = it.important; s.alertCodes = it.codes; s.alertOrders = it.orders; s.alertOther = it.other
+                            alerts = it
+                        },
+                        onAllow = { context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)) },
+                        onUnrestrict = { context.unrestrict() },
+                    )
                 }
                 composable<WritePage>(
                     enterTransition = { still(reduced) }, popExitTransition = { stillOut(reduced) },
@@ -348,11 +394,23 @@ private fun NoticeBar(model: MailModel, modifier: Modifier) {
     }
 }
 
-private fun Context.copyCode(code: String) {
+internal fun Context.copyCode(code: String) {
     val clip = ClipData.newPlainText("Code", code)
     // Keeps the code out of the clipboard preview and keyboard suggestions.
     clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
     getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+}
+
+private fun Context.canNotify() = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+private fun Context.unrestricted() = getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+/** Android's own question about running while the phone sleeps. Live mail works without it, only slower. */
+@android.annotation.SuppressLint("BatteryLife")
+private fun Context.unrestrict() {
+    if (unrestricted() || !graph.settings.live) return
+    try {
+        startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+    } catch (_: ActivityNotFoundException) { }
 }
 
 private fun Context.browse(url: String) {

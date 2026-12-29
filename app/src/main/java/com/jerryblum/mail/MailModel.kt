@@ -89,6 +89,7 @@ class MailModel(app: Application) : AndroidViewModel(app) {
     fun onSignedIn() {
         signedIn.value = true
         MailWork.schedule(getApplication())
+        com.jerryblum.mail.work.Live.start(getApplication())
         graph.sync()
     }
 
@@ -185,6 +186,8 @@ class MailModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun reply(messageId: String, kind: com.jerryblum.mail.data.ReplyKind) = repo.reply(messageId, kind)
 
+    val settings get() = graph.settings
+    fun live(on: Boolean) { graph.settings.live = on; getApplication<Application>().let { if (on) com.jerryblum.mail.work.Live.start(it) else com.jerryblum.mail.work.Live.stop(it) } }
     val pictures: Boolean get() = graph.settings.pictures
     fun pictures(on: Boolean) { graph.settings.pictures = on }
     val openings get() = graph.settings.openings

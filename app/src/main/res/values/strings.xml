@@ -1,4 +1,9 @@
 <resources>
     <string name="app_name">Mail</string>
     <string name="reminders">Delivery reminders</string>
+    <string name="important">Important mail</string>
+    <string name="codes">Codes</string>
+    <string name="quiet">Orders and everything else</string>
+    <string name="live">Live mail</string>
+    <string name="live_reason">Keeps the user’s own mailbox up to date in real time, without any server between the phone and Gmail.</string>
 </resources>

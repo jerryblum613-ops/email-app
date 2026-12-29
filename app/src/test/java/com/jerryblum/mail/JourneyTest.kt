@@ -39,7 +39,7 @@ class JourneyTest {
         val graph = ApplicationProvider.getApplicationContext<App>().graph
         val dao = graph.repo.dao
         runBlocking {
-            graph.settings.account = "me@x.example"; graph.settings.lastSync = 1; graph.settings.historyId = "1"
+            graph.settings.account = "me@x.example"; graph.settings.lastSync = 1; graph.settings.historyId = "1"; graph.settings.alertsAsked = true
             graph.repo.store(message("a", "Nora Feldman", "The kitchen drawings", "Here is the final set."))
             graph.repo.store(message("b", "Daniel Ortiz", "Dinner on Saturday?", "We found a table."))
             graph.repo.store(message("n", "Kiln Street", "Winter reading", "<table width=600><tr><td>Ten books<img src='https://x.example/o.gif' width=1 height=1></td></tr></table>", "text/html"))

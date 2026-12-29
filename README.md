@@ -35,6 +35,9 @@ cold start itself. See Settings > Speed.
 ## Privacy
 
 - One Google permission, `gmail.modify`. It cannot permanently delete mail, and the app has no code that tries to.
+- Live mail has no server either. A foreground service asks Gmail for changes: every 15 seconds while the screen is on,
+  every minute while it is off, and every 5 minutes once the phone is lying still or saving battery (`work/Live.kt`).
+- Notifications hide their contents on the lock screen when Android is set to hide sensitive ones.
 - No analytics and no server. Backups are off. Codes and orders are recognised on the phone.
 - Messages run no scripts. Pictures are fetched without cookies or referrer, and tracking pixels are removed.
 - Nothing is sent without the Send button. If a connection drops mid-send, the app asks instead of sending twice.
@@ -47,6 +50,6 @@ cold start itself. See Settings > Speed.
 | `data/Gmail.kt`, `data/Auth.kt` | Gmail calls and Google sign-in |
 | `parse/` | Codes, orders, safe HTML, outgoing mail |
 | `ui/` | Screens, type, colour and motion |
-| `work/` | Background sync and delivery reminders |
+| `work/` | Live mail, notifications, background sync and delivery reminders |
 
 Fraunces and Inter are used under the SIL Open Font License (see `licenses/`).

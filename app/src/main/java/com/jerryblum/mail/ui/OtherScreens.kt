@@ -39,14 +39,41 @@ fun WelcomeScreen(problem: String?, busy: Boolean, onSignIn: () -> Unit) = Colum
     Words("Google will ask to let this app read, send and organise your mail. It cannot permanently delete anything.", Type.small, Modifier.padding(vertical = 24.dp), colors.muted)
 }
 
+data class AlertsState(
+    val live: Boolean = true, val important: Boolean = true, val codes: Boolean = true, val orders: Boolean = true, val other: Boolean = false,
+    /** Android lets this app show notifications. */
+    val allowed: Boolean = true,
+    /** Android lets this app work while the phone sleeps. */
+    val unrestricted: Boolean = true,
+)
+
 @Composable
-fun SettingsScreen(account: String, pictures: Boolean, openings: List<Int>, onPictures: (Boolean) -> Unit, onBack: () -> Unit, onSignOut: () -> Unit) {
+fun SettingsScreen(
+    account: String, pictures: Boolean, openings: List<Int>, onPictures: (Boolean) -> Unit, onBack: () -> Unit, onSignOut: () -> Unit,
+    alerts: AlertsState = AlertsState(), onAlerts: (AlertsState) -> Unit = {}, onAllow: () -> Unit = {}, onUnrestrict: () -> Unit = {},
+) {
     var sure by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(colors.paper).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) { IconAction(Icons.back, "Back to inbox", onBack) }
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = Margin)) {
             Heading("Settings", Type.screen, Modifier.padding(vertical = 4.dp))
-            Heading("Privacy", Type.section, Modifier.padding(top = 28.dp, bottom = 4.dp))
+            Heading("New mail", Type.section, Modifier.padding(top = 28.dp, bottom = 4.dp))
+            SwitchLine("Live", if (alerts.live) "Within seconds in use, within minutes while asleep" else "Checked about every 15 minutes", alerts.live, { onAlerts(alerts.copy(live = it)) })
+            if (alerts.live && !alerts.unrestricted) {
+                Words("Android may pause live mail while the phone sleeps.", Type.small, color = colors.muted)
+                Quiet("Let it keep running", onUnrestrict, pad = 0.dp)
+            }
+            Heading("Notifications", Type.section, Modifier.padding(top = 32.dp, bottom = 4.dp))
+            if (!alerts.allowed) {
+                Words("Notifications are turned off for this app.", Type.body, color = colors.muted)
+                Quiet("Turn on", onAllow, pad = 0.dp)
+            } else {
+                SwitchLine("Important", null, alerts.important, { onAlerts(alerts.copy(important = it)) })
+                SwitchLine("Codes", "With a button to copy", alerts.codes, { onAlerts(alerts.copy(codes = it)) })
+                SwitchLine("Orders & Deliveries", "Without a sound", alerts.orders, { onAlerts(alerts.copy(orders = it)) })
+                SwitchLine("Everything Else", "Without a sound", alerts.other, { onAlerts(alerts.copy(other = it)) })
+            }
+            Heading("Privacy", Type.section, Modifier.padding(top = 32.dp, bottom = 4.dp))
             SwitchLine("Show pictures in mail", "Tracking pixels are blocked either way", pictures, onPictures)
             Words("Mail, codes and orders are sorted on this phone and never leave it.", Type.small, Modifier.padding(top = 8.dp), colors.muted)
             Heading("Speed", Type.section, Modifier.padding(top = 32.dp, bottom = 4.dp))

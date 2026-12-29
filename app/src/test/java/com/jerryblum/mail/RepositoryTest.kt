@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.jerryblum.mail.data.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -35,6 +36,8 @@ class RepositoryTest {
     private var clock = 1_800_000_000_000L
     private lateinit var db: MailDb
     private lateinit var repo: Repository
+    private val arrived = CopyOnWriteArrayList<String>()
+    private val changes = CopyOnWriteArrayList<Boolean>()
 
     private fun b64(s: String) = Base64.getUrlEncoder().encodeToString(s.toByteArray())
     private fun thread(id: String, subject: String, body: String, labels: String = "\"INBOX\",\"UNREAD\",\"IMPORTANT\"", date: Long = clock) {
@@ -63,7 +66,7 @@ class RepositoryTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, MailDb::class.java).build()
         val tokens = object : TokenSource { override suspend fun token() = "t"; override suspend fun invalidate(token: String) = Unit }
-        repo = Repository(db, Gmail(OkHttpClient.Builder().retryOnConnectionFailure(false).build(), tokens, server.url("").toString().trimEnd('/')), Settings(context).also { it.clear() }, File(context.filesDir, "t"), { clock })
+        repo = Repository(db, Gmail(OkHttpClient.Builder().retryOnConnectionFailure(false).build(), tokens, server.url("").toString().trimEnd('/')), Settings(context).also { it.clear() }, File(context.filesDir, "t"), { clock }, { m -> arrived += m.map { it.id } }, { _, c -> changes += c })
     }
     @After fun stop() { db.close(); server.shutdown() }
 
@@ -86,6 +89,32 @@ class RepositoryTest {
         history = """{"historyId":"13","history":[{"messagesAdded":[{"message":{"id":"mc","threadId":"c","labelIds":["INBOX"]}}]}]}"""
         repo.sync()
         assertEquals(listOf("GET history", "GET threads/c"), calls); assertEquals(2, inbox().size); assertEquals("13", repo.settings.historyId)
+    }
+
+    @Test fun `only new unread inbox mail is announced, once`() = runBlocking {
+        thread("a", "Hello", "x"); repo.sync()
+        assertTrue("The first sync is silent", arrived.isEmpty())
+        fun added(id: String, h: Int, labels: String = "\"INBOX\",\"UNREAD\"") { history = """{"historyId":"$h","history":[{"messagesAdded":[{"message":{"id":"m$id","threadId":"$id","labelIds":[$labels]}}]}]}""" }
+        thread("b", "New", "x"); added("b", 12); repo.sync(quiet = true)
+        assertEquals(listOf("mb"), arrived); assertTrue(changes.last())
+        history = """{"historyId":"12"}"""; calls.clear(); repo.sync(quiet = true)
+        assertEquals(1, arrived.size); assertFalse("Nothing new costs one question", changes.last()); assertEquals(listOf("GET history"), calls)
+        // Already read elsewhere, sent by me, or archived by a filter
+        thread("c", "Read", "x", "\"INBOX\""); added("c", 13); repo.sync(quiet = true)
+        thread("d", "Mine", "x", "\"SENT\",\"INBOX\",\"UNREAD\""); added("d", 14); repo.sync(quiet = true)
+        thread("e", "Filtered", "x", "\"UNREAD\""); added("e", 15, "\"UNREAD\""); repo.sync(quiet = true)
+        assertEquals(1, arrived.size)
+        // Gmail forgot our place: only mail newer than the last sync is news
+        clock += 3_600_000; thread("f", "Later", "x"); history = ""; repo.sync(quiet = true)
+        assertEquals(listOf("mb", "mf"), arrived)
+    }
+
+    @Test fun `a quiet check does not flicker the screen`() = runBlocking {
+        thread("a", "Hello", "x"); repo.sync()
+        val seen = CopyOnWriteArrayList<SyncStatus>()
+        val watch = launch(kotlinx.coroutines.Dispatchers.Unconfined) { repo.status.collect { seen += it } }
+        repo.sync(quiet = true); repo.sync(quiet = true); watch.cancel()
+        assertEquals(listOf(SyncStatus.IDLE), seen)
     }
 
     @Test fun `archive is instant, undo inside the window never reaches Gmail`() = runBlocking {

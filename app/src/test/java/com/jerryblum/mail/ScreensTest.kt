@@ -103,6 +103,7 @@ class ScreensTest {
     @Test fun search() = shot("search") { SearchScreen(SearchState("nora", rows.take(3), localOnly = true), {}, {}, {}, false) }
     @Test fun searchNone() = shot("search-none") { SearchScreen(SearchState("zebra", emptyList()), {}, {}, {}, false) }
     @Test fun welcome() = shot("welcome") { WelcomeScreen(null, false) {} }
+    @Test fun settingsBlocked() = shot("settings-blocked") { SettingsScreen("me@x.example", true, listOf(420), {}, {}, {}, AlertsState(allowed = false, unrestricted = false)) }
     @Test fun settings() = shot("settings") { SettingsScreen("me@x.example", true, listOf(420, 510, 460), {}, {}, {}) }
 
     @Test fun swipeRevealsGraduallyAndActsOnlyPastTheTrigger() {

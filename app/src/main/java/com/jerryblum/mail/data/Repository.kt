@@ -57,7 +57,10 @@ class Repository(
     val settings: Settings,
     private val files: File,
     private val now: () -> Long = System::currentTimeMillis,
-    private val onOrdersChanged: suspend () -> Unit = {},
+    /** Unread inbox mail this phone has not seen before. Never called for the first sync. */
+    private val onArrivals: suspend (List<MessageEntity>) -> Unit = {},
+    /** After every sync, and whether anything on the phone changed. */
+    private val onSynced: suspend (SyncStatus, Boolean) -> Unit = { _, _ -> },
 ) {
     val dao = db.dao()
     private val syncLock = Mutex()
@@ -69,17 +72,22 @@ class Repository(
 
     // region Sync
 
-    suspend fun sync(): SyncStatus = syncLock.withLock {
-        _status.value = SyncStatus.SYNCING
+    /** A [quiet] sync is the live check that runs every few seconds. It shows nothing unless the outcome changes. */
+    suspend fun sync(quiet: Boolean = false): SyncStatus = syncLock.withLock {
+        if (!quiet) _status.value = SyncStatus.SYNCING
+        var changed = !quiet
         val result = try {
             flushOps()
             val since = settings.historyId
-            if (since == null || !changesSince(since)) everything()
-            settings.lastSync = now()
-            onOrdersChanged()
+            when (if (since == null) null else changesSince(since)) {
+                null -> { everything(); changed = true }
+                true -> changed = true
+                false -> Unit
+            }
+            if (changed || now() - settings.lastSync > 60_000) settings.lastSync = now()
             SyncStatus.IDLE
         } catch (e: CancellationException) {
-            _status.value = SyncStatus.IDLE
+            if (!quiet) _status.value = SyncStatus.IDLE
             throw e
         } catch (_: SignInNeeded) {
             SyncStatus.SIGN_IN
@@ -89,12 +97,14 @@ class Repository(
             SyncStatus.ERROR
         }
         _status.value = result
+        onSynced(result, changed)
         result
     }
 
     /** First run, or when Gmail no longer remembers our place in its history. */
     private suspend fun everything() {
         val profile = gmail.profile()
+        val before = settings.lastSync
         settings.account = profile.emailAddress
         val inbox = gmail.threads("in:inbox", 100).threads.map { it.id }
         fetch(inbox)
@@ -103,11 +113,17 @@ class Repository(
         val oldest = inbox.mapNotNull { dao.thread(it)?.date }.minOrNull()
         val gone = dao.inboxIdsSince(if (inbox.size < 100) 0 else oldest ?: 0) - inbox.toSet()
         fetch(gone)
+        if (before > 0) announce(inbox.flatMap { dao.messages(it) }.filter { it.date > before }.map { it.id })
         settings.historyId = profile.historyId
     }
 
-    /** Applies only what changed. Returns false when a full sync is needed instead. */
-    private suspend fun changesSince(since: String): Boolean {
+    private suspend fun announce(ids: Collection<String>) {
+        val fresh = ids.mapNotNull { dao.message(it) }.filter { it.has("UNREAD") && it.has("INBOX") && !it.has("SENT") }
+        if (fresh.isNotEmpty()) onArrivals(fresh)
+    }
+
+    /** Applies only what changed. Returns whether anything did, or null when a full sync is needed instead. */
+    private suspend fun changesSince(since: String): Boolean? {
         val changes = mutableListOf<History>()
         var page: String? = null
         var latest = since
@@ -119,7 +135,7 @@ class Repository(
                 page = r.nextPageToken
             } while (page != null)
         } catch (e: GmailError) {
-            if (e.status == 404) return false
+            if (e.status == 404) return null
             throw e
         }
         val fetch = linkedSetOf<String>()
@@ -143,8 +159,10 @@ class Repository(
             (touched - fetch).forEach { overlay(it); refile(it) }
         }
         fetch(fetch.toList())
-        settings.historyId = latest
-        return true
+        // Before moving our place in the history, so a crash repeats a note instead of losing it.
+        announce(changes.flatMap { it.messagesAdded }.map { it.message.id }.distinct())
+        if (latest != since) settings.historyId = latest
+        return changes.isNotEmpty()
     }
 
     suspend fun older(): Boolean {

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
 import androidx.work.Configuration
 import com.jerryblum.mail.data.Auth
 import com.jerryblum.mail.data.Gmail
@@ -13,6 +14,8 @@ import com.jerryblum.mail.data.Repository
 import com.jerryblum.mail.data.Settings
 import com.jerryblum.mail.data.SyncStatus
 import com.jerryblum.mail.data.attempt
+import com.jerryblum.mail.work.Alerts
+import com.jerryblum.mail.work.Live
 import com.jerryblum.mail.work.MailWork
 import com.jerryblum.mail.work.ReminderWork
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Cache
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -69,7 +74,28 @@ class Graph(private val app: Context) {
     private val gmail = Gmail(http, auth)
     suspend fun whoAmI() = gmail.profile().emailAddress
 
-    val repo = Repository(MailDb.open(app), gmail, settings, app.filesDir, onOrdersChanged = { ReminderWork.reschedule(app) })
+    /** True while the inbox is on screen. New mail simply appears there, so no notification is needed. */
+    @Volatile var visible = false
+    val alerts = Alerts(app, settings)
+
+    val repo: Repository = Repository(MailDb.open(app), gmail, settings, app.filesDir,
+        onArrivals = { if (!visible) alerts.arrived(it, repo.dao) },
+        onSynced = { status, changed ->
+            if (changed) { ReminderWork.reschedule(app); alerts.tidy(repo.dao) }
+            if (status == SyncStatus.SIGN_IN || status == SyncStatus.IDLE) alerts.signIn(status == SyncStatus.SIGN_IN, visible)
+        })
+    private val checking = Mutex()
+    private var checkedAt = 0L
+
+    /** The live check. Safe to call from anywhere, as often as you like: it paces itself. */
+    suspend fun check() = scope.launch { checkNow() }.join()
+
+    /** Runs on its own, so a caller that stops waiting can never cut a message off mid-send. */
+    private suspend fun checkNow() = checking.withLock {
+        val gap = when (repo.status.value) { SyncStatus.SIGN_IN -> 5 * 60_000; SyncStatus.ERROR -> 60_000; else -> 8_000 }
+        if (settings.account == null || (checkedAt != 0L && SystemClock.elapsedRealtime() - checkedAt < gap)) return@withLock
+        try { repo.sync(quiet = true); repo.flushOutbox() } finally { checkedAt = SystemClock.elapsedRealtime() }
+    }
 
     val online: StateFlow<Boolean> = callbackFlow {
         val cm = app.getSystemService(ConnectivityManager::class.java)
@@ -85,7 +111,7 @@ class Graph(private val app: Context) {
     fun sync() { scope.launch { if (repo.status.value != SyncStatus.SYNCING) { repo.sync(); repo.flushOutbox() } } }
 
     /** Applies a change on screen now and tells Gmail once the undo window has passed. */
-    suspend fun act(threadId: String, type: String) = repo.act(threadId, type).also { flushSoon(type == OpType.ARCHIVE || type == OpType.TRASH) }
+    suspend fun act(threadId: String, type: String) = repo.act(threadId, type).also { alerts.tidy(repo.dao); flushSoon(type == OpType.ARCHIVE || type == OpType.TRASH) }
 
     fun flushSoon(afterUndo: Boolean) {
         MailWork.flush(app)
@@ -101,9 +127,11 @@ class Graph(private val app: Context) {
     }
 
     suspend fun signOut() {
+        Live.stop(app)
         MailWork.cancel(app)
         auth.signOut()
         repo.wipe()
+        alerts.clear()
         attempt { pictures.cache?.evictAll() }
         File(app.cacheDir, "shared").deleteRecursively()
     }

@@ -228,6 +228,8 @@ interface MailDao {
     @Query("SELECT * FROM orders ORDER BY COALESCE(expectedDay, 9999999), updated DESC")
     fun orders(): Flow<List<OrderEntity>>
 
+    @Query("SELECT * FROM codes WHERE messageId = :messageId") suspend fun code(messageId: String): CodeEntity?
+
     @Query("SELECT * FROM orders") suspend fun allOrders(): List<OrderEntity>
 
     @Query("UPDATE orders SET remind = :on WHERE id = :id") suspend fun setRemind(id: String, on: Boolean)
